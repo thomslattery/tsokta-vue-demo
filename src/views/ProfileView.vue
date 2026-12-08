@@ -1,7 +1,6 @@
 <script setup>
 import { inject, computed, ref, onMounted } from 'vue'
 import { useAuth } from '@okta/okta-vue'
-import { useRoute, useRouter } from 'vue-router'
 import TokenPanel from '../components/TokenPanel.vue'
 import ClaimPanel from '../components/ClaimPanel.vue'
 import {
@@ -9,7 +8,7 @@ import {
   clearOrgTokens,
   enrollConfig,
   startEnrollment,
-  consumeEnrollmentResult,
+  consumeEnrollmentReturn,
 } from '../auth.js'
 
 const oktaAuth = useAuth()
@@ -51,6 +50,7 @@ async function fetchUserinfo() {
 }
 
 const factors = ref(null)
+const passkeyAuthenticatorId = ref(enrollConfig.authenticatorId)
 const factorsLoading = ref(false)
 const factorsError = ref(null)
 
@@ -74,6 +74,8 @@ async function fetchFactors() {
       throw new Error(`${res.status}: ${detail}`)
     }
     const authenticators = await res.json()
+    passkeyAuthenticatorId.value =
+      enrollConfig.authenticatorId ?? authenticators.find(isPasskey)?.id ?? null
     factors.value = authenticators.filter((a) => (a._embedded?.enrollments?.length ?? 0) > 0)
   } catch (e) {
     factorsError.value = e.message ?? 'Failed to fetch enrolled factors.'
@@ -130,17 +132,13 @@ async function loadCookie() {
 
 onMounted(loadCookie)
 
-const route = useRoute()
-const router = useRouter()
-const enrollResult = ref(null)
+const returnedFromEnroll = ref(false)
 
+// Okta adds nothing to the return URL, so refetch factors to see whether it worked.
 onMounted(() => {
-  // Okta returns state/error in the query string or the fragment depending on response_mode.
-  const fromHash = Object.fromEntries(new URLSearchParams(route.hash.slice(1)))
-  const result = consumeEnrollmentResult({ ...fromHash, ...route.query })
-  if (result) {
-    enrollResult.value = result
-    router.replace({ path: route.path })
+  if (consumeEnrollmentReturn()) {
+    returnedFromEnroll.value = true
+    fetchFactors()
   }
 })
 
@@ -216,23 +214,28 @@ onMounted(() => {
           </ClaimPanel>
 
           <ClaimPanel
-            v-if="enrollConfig.clientId && (enrollResult || (factors && !hasPasskey))"
+            v-if="factors && (!hasPasskey || returnedFromEnroll)"
             label="Enroll Passkey"
           >
-            <template #action>
-              <button class="btn-fetch" @click="startEnrollment">Enroll Passkey</button>
+            <template v-if="!hasPasskey" #action>
+              <button
+                class="btn-fetch"
+                :disabled="!passkeyAuthenticatorId"
+                @click="startEnrollment(passkeyAuthenticatorId)"
+              >
+                Enroll Passkey
+              </button>
             </template>
-            <template v-if="enrollResult">
-              <p v-if="enrollResult.ok" class="enroll-success">
-                Enrollment flow completed. Press Enrolled Factors to confirm.
-              </p>
-              <p v-else class="fetch-error">
-                {{ enrollResult.error }}<template v-if="enrollResult.description">: {{ enrollResult.description }}</template>
-              </p>
-            </template>
+            <p v-if="hasPasskey" class="enroll-success">Passkey enrolled.</p>
+            <p v-else-if="returnedFromEnroll" class="fetch-error">
+              No passkey found after returning from Okta. Enrollment may have been cancelled.
+            </p>
+            <p v-else-if="!passkeyAuthenticatorId" class="fetch-error">
+              No passkey authenticator is available for this user. Set
+              VITE_OKTA_ENROLL_AUTHENTICATOR_ID to its ID.
+            </p>
             <p v-else class="empty-hint">
-              Redirects to Okta to enroll <code>{{ enrollConfig.amrValues }}</code> for app
-              <code>{{ enrollConfig.clientId }}</code>.
+              Redirects to Okta to enroll authenticator <code>{{ passkeyAuthenticatorId }}</code>.
             </p>
           </ClaimPanel>
         </template>
